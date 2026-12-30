@@ -932,3 +932,86 @@ button {
     font-size: 13px;
   }
 }
+
+/* FOOTER & TMDB ATTRIBUTION */
+
+.footer {
+  margin-top: 60px;
+  padding: 36px 6%;
+  background: #101010;
+  border-top: 1px solid #252525;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+
+.footer-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.footer-brand .logo {
+  font-size: 22px;
+}
+
+.footer-tagline {
+  color: #999;
+  font-size: 13px;
+}
+
+.tmdb-attribution {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 460px;
+}
+
+.tmdb-logo-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  transition: transform 0.2s, opacity 0.2s;
+}
+
+.tmdb-logo-link:hover {
+  transform: translateY(-1px);
+  opacity: 0.9;
+}
+
+.tmdb-logo {
+  width: 120px;
+  height: auto;
+  display: block;
+}
+
+.tmdb-disclaimer {
+  color: #aaa;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tmdb-disclaimer a {
+  color: #01b4e4;
+  text-decoration: none;
+  font-weight: bold;
+}
+
+.tmdb-disclaimer a:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .footer {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 28px 5%;
+  }
+
+  .tmdb-attribution {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+}

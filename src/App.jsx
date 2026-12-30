@@ -884,6 +884,40 @@ const [searchLoading, setSearchLoading] = useState(false)
           </div>
         </div>
       )}
+
+      <footer className="footer">
+        <div className="footer-brand">
+          <h2 className="logo">STREAM<span>FLIX</span></h2>
+          <p className="footer-tagline">Discover movies, watch trailers, and share your verdict.</p>
+        </div>
+
+        <div className="tmdb-attribution">
+          <a
+            href="https://www.themoviedb.org/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="tmdb-logo-link"
+            aria-label="The Movie Database (TMDB)"
+          >
+            <img
+              src="/tmdb-logo.svg"
+              alt="TMDB"
+              className="tmdb-logo"
+            />
+          </a>
+          <p className="tmdb-disclaimer">
+            This website uses the{' '}
+            <a
+              href="https://www.themoviedb.org/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              TMDB
+            </a>{' '}
+            API but is not endorsed or certified by TMDB.
+          </p>
+        </div>
+      </footer>
     </div>
   )
 }
