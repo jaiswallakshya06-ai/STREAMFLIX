@@ -68,6 +68,25 @@ const verdicts = [
   { name: 'NOT WORTH IT', color: '#dc2626' }
 ]
 
+const featuredSeries = [
+  {
+    id: 'tv-71446',
+    tmdbId: 71446,
+    title: 'Money Heist',
+    genre: 'Crime, Drama, TV Series',
+    rating: '8.2',
+    year: '2017',
+    duration: 'TV Series · 3 Seasons',
+    image: 'https://image.tmdb.org/t/p/w500/reEMJA1uzscCbkpeRJeTT2bjqUp.jpg',
+    backdrop: 'https://image.tmdb.org/t/p/w1280/xGexTKCJDkl12dTW4YCBDXWb1AD.jpg',
+    trailer: '_InqQJRqGW4',
+    description:
+      'To carry out the biggest heist in history, a mysterious man called The Professor recruits a band of eight robbers who have a single characteristic: none of them has anything to lose. Five months of seclusion - memorizing every step, every detail, every probability - culminate in eleven days locked up in the National Coinage and Stamp Factory of Spain, surrounded by police forces and with dozens of hostages in their power, to find out whether their suicide wager will lead to everything or nothing.',
+    cast: [],
+    mediaType: 'tv'
+  }
+]
+
 function App() {
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
@@ -87,6 +106,7 @@ const [searchLoading, setSearchLoading] = useState(false)
   })
 
   const [showMyList, setShowMyList] = useState(false)
+  const [showSeries, setShowSeries] = useState(false)
   const [showAuth, setShowAuth] = useState(false)
   const [isSignup, setIsSignup] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
@@ -154,9 +174,10 @@ const [searchLoading, setSearchLoading] = useState(false)
         cast: []
       }))
 
-      setPopularMovies(formattedMovies)
+      setPopularMovies([...featuredSeries, ...formattedMovies])
     } catch (error) {
       console.error('TMDB loading error:', error)
+      setPopularMovies(featuredSeries)
       setMoviesError('Could not load movies. Please check your TMDB connection.')
     } finally {
       setMoviesLoading(false)
@@ -405,7 +426,12 @@ const [searchLoading, setSearchLoading] = useState(false)
 
   const displayedMovies = search.trim()
     ? searchResults
-    : (showMyList ? watchlist : popularMovies).filter(movie => {
+    : (showMyList
+        ? watchlist
+        : showSeries
+          ? popularMovies.filter(item => item.mediaType === 'tv')
+          : popularMovies
+      ).filter(movie => {
         const genreQuery = category === 'Sci-Fi' ? 'science fiction' : category.toLowerCase()
         return category === 'All' || movie.genre.toLowerCase().includes(genreQuery)
       })
@@ -533,20 +559,29 @@ const [searchLoading, setSearchLoading] = useState(false)
         <div className="nav-links">
           <button onClick={() => {
             setShowMyList(false)
+            setShowSeries(false)
             setCategory('All')
           }}>Home</button>
 
           <button onClick={() => {
             setShowMyList(false)
+            setShowSeries(false)
             setCategory('All')
           }}>Movies</button>
 
           <button onClick={() => {
             setShowMyList(false)
-            setCategory('Adventure')
+            setShowSeries(true)
+            setCategory('All')
+            document.getElementById('movies')?.scrollIntoView({
+              behavior: 'smooth'
+            })
           }}>Series</button>
 
-          <button onClick={() => setShowMyList(true)}>
+          <button onClick={() => {
+            setShowSeries(false)
+            setShowMyList(true)
+          }}>
             My List ({watchlist.length})
           </button>
         </div>
@@ -602,7 +637,9 @@ const [searchLoading, setSearchLoading] = useState(false)
             ? `Search Results for "${search.trim()}"`
             : showMyList
               ? 'My Watchlist'
-              : 'Popular Movies'}
+              : showSeries
+                ? 'TV Series'
+                : 'Popular Movies'}
         </h2>
 
         <div className="category-buttons">
