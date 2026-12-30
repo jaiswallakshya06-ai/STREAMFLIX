@@ -1,5 +1,13 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
+import {
+  getPopularMovies,
+  getMovieGenres,
+  searchMovies,
+  getMovieDetails,
+  getTVDetails,
+  searchTV
+} from './tmdb'
 import './App.css'
 
 const movies = [
@@ -64,6 +72,11 @@ function App() {
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
   const [selectedMovie, setSelectedMovie] = useState(null)
+  const [popularMovies, setPopularMovies] = useState([])
+const [moviesLoading, setMoviesLoading] = useState(true)
+const [moviesError, setMoviesError] = useState('')
+const [searchResults, setSearchResults] = useState([])
+const [searchLoading, setSearchLoading] = useState(false)
 
   const [watchlist, setWatchlist] = useState(() => {
     try {
@@ -84,6 +97,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(false)
   const [user, setUser] = useState(null)
   const [showTrailer, setShowTrailer] = useState(false)
+  const [trailerLoading, setTrailerLoading] = useState(false)
 
   const [reviews, setReviews] = useState([])
   const [selectedVerdict, setSelectedVerdict] = useState('MUST WATCH')
@@ -92,6 +106,212 @@ function App() {
   const [reviewMessage, setReviewMessage] = useState('')
 
   const categories = ['All', 'Action', 'Sci-Fi', 'Thriller', 'Adventure']
+  useEffect(() => {
+  async function loadPopularMovies() {
+    try {
+      setMoviesLoading(true)
+      setMoviesError('')
+
+      const [movieData, genreData] = await Promise.all([
+        getPopularMovies(),
+        getMovieGenres()
+      ])
+
+      const genreMap = {}
+
+      genreData.genres.forEach(genre => {
+        genreMap[genre.id] = genre.name
+      })
+
+      const legacyIds = {
+        157336: 1,
+        27205: 2,
+        155: 3,
+        299534: 4
+      }
+
+      const formattedMovies = movieData.results.map(movie => ({
+        id: legacyIds[movie.id] ?? movie.id,
+        tmdbId: movie.id,
+        title: movie.title,
+        genre: movie.genre_ids
+          .map(id => genreMap[id])
+          .filter(Boolean)
+          .join(', '),
+        rating: movie.vote_average.toFixed(1),
+        year: movie.release_date
+          ? movie.release_date.substring(0, 4)
+          : 'N/A',
+        duration: 'Runtime unavailable',
+        image: movie.poster_path
+          ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
+          : '',
+        backdrop: movie.backdrop_path
+          ? `https://image.tmdb.org/t/p/w1280${movie.backdrop_path}`
+          : '',
+        trailer: '',
+        description: movie.overview || 'No description available.',
+        cast: []
+      }))
+
+      setPopularMovies(formattedMovies)
+    } catch (error) {
+      console.error('TMDB loading error:', error)
+      setMoviesError('Could not load movies. Please check your TMDB connection.')
+    } finally {
+      setMoviesLoading(false)
+    }
+  }
+
+  loadPopularMovies()
+}, [])
+  useEffect(() => {
+    const query = search.trim()
+
+    if (!query) {
+      setSearchResults([])
+      setSearchLoading(false)
+      return
+    }
+
+    let active = true
+
+    const timer = setTimeout(async () => {
+      try {
+        setSearchLoading(true)
+
+        const [movieResult, tvResult] = await Promise.allSettled([
+          searchMovies(query),
+          searchTV(query)
+        ])
+
+        const movieData =
+          movieResult.status === 'fulfilled'
+            ? movieResult.value
+            : { results: [] }
+
+        const tvData =
+          tvResult.status === 'fulfilled'
+            ? tvResult.value
+            : { results: [] }
+
+        const moviesList = (movieData.results || []).map(movie => ({
+          id: movie.id,
+          tmdbId: movie.id,
+          title: movie.title,
+          genre: 'Movie',
+          rating: movie.vote_average.toFixed(1),
+          year: movie.release_date?.substring(0, 4) || 'N/A',
+          duration: 'Runtime unavailable',
+          image: movie.poster_path
+            ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
+            : '',
+          trailer: '',
+          description: movie.overview || 'No description available.',
+          cast: [],
+          mediaType: 'movie'
+        }))
+
+        const seriesList = (tvData.results || []).map(show => ({
+          id: `tv-${show.id}`,
+          tmdbId: show.id,
+          title: show.name,
+          genre: 'TV Series',
+          rating: show.vote_average.toFixed(1),
+          year: show.first_air_date?.substring(0, 4) || 'N/A',
+          duration: 'TV Series',
+          image: show.poster_path
+            ? `https://image.tmdb.org/t/p/w500${show.poster_path}`
+            : '',
+          trailer: '',
+          description: show.overview || 'No description available.',
+          cast: [],
+          mediaType: 'tv'
+        }))
+
+        if (active) {
+          setSearchResults([...moviesList, ...seriesList])
+        }
+      } catch (error) {
+        console.error('Search error:', error)
+      } finally {
+        if (active) setSearchLoading(false)
+      }
+    }, 400)
+
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [search])
+
+  useEffect(() => {
+    if (!selectedMovie?.tmdbId) {
+      setTrailerLoading(false)
+      return
+    }
+
+    let active = true
+    const currentMediaType = selectedMovie.mediaType === 'tv' ? 'tv' : 'movie'
+
+    async function loadMovieTrailer() {
+      try {
+        setTrailerLoading(true)
+
+        const details =
+          currentMediaType === 'tv'
+            ? await getTVDetails(selectedMovie.tmdbId)
+            : await getMovieDetails(selectedMovie.tmdbId)
+
+        if (!active) return
+
+        const videos = details.videos?.results || []
+
+        const trailer =
+          videos.find(video =>
+            video.site === 'YouTube' &&
+            video.type === 'Trailer' &&
+            video.official
+          ) ||
+          videos.find(video =>
+            video.site === 'YouTube' &&
+            video.type === 'Trailer'
+          ) ||
+          videos.find(video =>
+            video.site === 'YouTube' &&
+            video.type === 'Teaser'
+          ) ||
+          videos.find(video => video.site === 'YouTube')
+
+        const cast = (details.credits?.cast || [])
+          .slice(0, 8)
+          .map(person => person.name)
+          .filter(Boolean)
+
+        setSelectedMovie(current =>
+          current?.tmdbId === details.id &&
+          (current?.mediaType === 'tv' ? 'tv' : 'movie') === currentMediaType
+            ? {
+                ...current,
+                trailer: trailer?.key || '',
+                cast: cast.length > 0 ? cast : current.cast
+              }
+            : current
+        )
+      } catch (error) {
+        console.error('Trailer loading error:', error)
+      } finally {
+        if (active) setTrailerLoading(false)
+      }
+    }
+
+    loadMovieTrailer()
+
+    return () => {
+      active = false
+    }
+  }, [selectedMovie?.tmdbId, selectedMovie?.mediaType])
+
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data, error }) => {
@@ -120,7 +340,7 @@ function App() {
       setReviewMessage('')
       setSelectedVerdict('MUST WATCH')
     }
-  }, [selectedMovie?.id])
+  }, [selectedMovie?.id, user?.id])
 
   async function loadReviews(movieId) {
     const { data, error } = await supabase
@@ -183,18 +403,12 @@ function App() {
     setReviewLoading(false)
   }
 
-  const displayedMovies = (
-    showMyList ? watchlist : movies
-  ).filter(movie => {
-    const matchesSearch = movie.title
-      .toLowerCase()
-      .includes(search.toLowerCase())
-
-    const matchesCategory =
-      category === 'All' || movie.genre === category
-
-    return matchesSearch && matchesCategory
-  })
+  const displayedMovies = search.trim()
+    ? searchResults
+    : (showMyList ? watchlist : popularMovies).filter(movie => {
+        const genreQuery = category === 'Sci-Fi' ? 'science fiction' : category.toLowerCase()
+        return category === 'All' || movie.genre.toLowerCase().includes(genreQuery)
+      })
 
   function updateWatchlist(updatedList) {
     setWatchlist(updatedList)
@@ -341,7 +555,7 @@ function App() {
           <input
             className="search-input"
             type="text"
-            placeholder="Search movies..."
+            placeholder="Search movies or series..."
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
@@ -383,7 +597,13 @@ function App() {
       </section>
 
       <main className="movies-section" id="movies">
-        <h2>{showMyList ? 'My Watchlist' : 'Popular Movies'}</h2>
+        <h2>
+          {search.trim()
+            ? `Search Results for "${search.trim()}"`
+            : showMyList
+              ? 'My Watchlist'
+              : 'Popular Movies'}
+        </h2>
 
         <div className="category-buttons">
           {categories.map(item => (
@@ -396,6 +616,23 @@ function App() {
             </button>
           ))}
         </div>
+        {moviesLoading && !search.trim() && (
+          <p className="no-results">
+            Loading amazing movies from TMDB...
+          </p>
+        )}
+
+        {searchLoading && (
+          <p className="no-results">
+            Searching movies &amp; TV series...
+          </p>
+        )}
+
+        {moviesError && (
+          <p className="no-results">
+            {moviesError}
+          </p>
+        )}
 
         <div className="movie-grid">
           {displayedMovies.map(movie => (
@@ -411,7 +648,7 @@ function App() {
           ))}
         </div>
 
-        {displayedMovies.length === 0 && (
+        {!moviesLoading && !searchLoading && displayedMovies.length === 0 && (
           <p className="no-results">No movies found!</p>
         )}
       </main>
@@ -549,12 +786,18 @@ function App() {
                     ×
                   </button>
 
-                  <iframe
-                    src={`https://www.youtube-nocookie.com/embed/${selectedMovie.trailer}?autoplay=1&rel=0`}
-                    title={`${selectedMovie.title} Trailer`}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-                    allowFullScreen
-                  ></iframe>
+                  {trailerLoading ? (
+                    <p className="no-results">Loading trailer...</p>
+                  ) : selectedMovie.trailer ? (
+                    <iframe
+                      src={`https://www.youtube-nocookie.com/embed/${selectedMovie.trailer}?autoplay=1&rel=0`}
+                      title={`${selectedMovie.title} Trailer`}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                      allowFullScreen
+                    ></iframe>
+                  ) : (
+                    <p className="no-results">Trailer unavailable for this title.</p>
+                  )}
                 </div>
               </div>
             )}
