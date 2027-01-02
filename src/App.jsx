@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabaseClient'
 import {
   getPopularMovies,
@@ -8,6 +8,30 @@ import {
   getTVDetails,
   searchTV
 } from './tmdb'
+import {
+  getMyCollections,
+  getPublicCollections,
+  createCollection,
+  updateCollection,
+  deleteCollection,
+  addMovieToCollection,
+  removeMovieFromCollection,
+  importWatchlistToCollection
+} from './collectionsService'
+import Voting from './components/Voting'
+import CollectionsView from './components/CollectionsView'
+import CollectionModal from './components/CollectionModal'
+import AddToCollectionPopover from './components/AddToCollectionPopover'
+import WeekendBannerPopup from './components/WeekendBannerPopup'
+import WeekendMoviePicks from './components/WeekendMoviePicks'
+import SocialHub from './components/SocialHub'
+import { ensureMyProfile, updatePresence } from './socialService'
+import {
+  CURATED_WEEKEND_MOVIES,
+  isWeekendDay,
+  isPopupDismissedToday,
+  dismissPopupForToday
+} from './data/weekendMovies'
 import './App.css'
 
 const movies = [
@@ -96,6 +120,20 @@ const [moviesLoading, setMoviesLoading] = useState(true)
 const [moviesError, setMoviesError] = useState('')
 const [searchResults, setSearchResults] = useState([])
 const [searchLoading, setSearchLoading] = useState(false)
+const [showVoting, setShowVoting] = useState(false)
+const [showSocial, setShowSocial] = useState(false)
+const [socialTab, setSocialTab] = useState('friends')
+const [socialBadges, setSocialBadges] = useState({
+  requests: 0,
+  unreadDm: 0,
+  unreadGroup: 0,
+  total: 0
+})
+const [isWeekend] = useState(() => isWeekendDay())
+const [showWeekendPopup, setShowWeekendPopup] = useState(
+  () => isWeekendDay() && !isPopupDismissedToday()
+)
+const weekendPicksRef = useRef(null)
 
   const [watchlist, setWatchlist] = useState(() => {
     try {
@@ -107,6 +145,26 @@ const [searchLoading, setSearchLoading] = useState(false)
 
   const [showMyList, setShowMyList] = useState(false)
   const [showSeries, setShowSeries] = useState(false)
+  const [showCollections, setShowCollections] = useState(false)
+  const [collectionsTab, setCollectionsTab] = useState('mine')
+  const [myCollections, setMyCollections] = useState([])
+  const [publicCollections, setPublicCollections] = useState([])
+  const [selectedCollection, setSelectedCollection] = useState(null)
+  const [collectionsLoading, setCollectionsLoading] = useState(false)
+  const [collectionsError, setCollectionsError] = useState('')
+  const [collectionModalOpen, setCollectionModalOpen] = useState(false)
+  const [collectionModalMode, setCollectionModalMode] = useState('create')
+  const [editingCollection, setEditingCollection] = useState(null)
+  const [pendingMovieForCollection, setPendingMovieForCollection] = useState(null)
+  const [collectionSaving, setCollectionSaving] = useState(false)
+  const [collectionModalError, setCollectionModalError] = useState('')
+  const [pendingToggleMap, setPendingToggleMap] = useState({})
+  const [removingItemKey, setRemovingItemKey] = useState('')
+  const [togglingVisibility, setTogglingVisibility] = useState(false)
+  const [importingWatchlist, setImportingWatchlist] = useState(false)
+  const [collectionToDelete, setCollectionToDelete] = useState(null)
+  const [deletingCollection, setDeletingCollection] = useState(false)
+  const [collectionToast, setCollectionToast] = useState('')
   const [showAuth, setShowAuth] = useState(false)
   const [isSignup, setIsSignup] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
@@ -177,8 +235,8 @@ const [searchLoading, setSearchLoading] = useState(false)
       setPopularMovies([...featuredSeries, ...formattedMovies])
     } catch (error) {
       console.error('TMDB loading error:', error)
-      setPopularMovies(featuredSeries)
-      setMoviesError('Could not load movies. Please check your TMDB connection.')
+      setPopularMovies([...featuredSeries, ...CURATED_WEEKEND_MOVIES])
+      setMoviesError('Live TMDB feed unavailable — showing curated movies.')
     } finally {
       setMoviesLoading(false)
     }
@@ -351,6 +409,321 @@ const [searchLoading, setSearchLoading] = useState(false)
 
     return () => subscription.unsubscribe()
   }, [])
+
+  function showToast(message) {
+    setCollectionToast(message)
+    window.clearTimeout(window.__streamflixToastTimer)
+    window.__streamflixToastTimer = window.setTimeout(() => {
+      setCollectionToast('')
+    }, 3200)
+  }
+
+  async function loadCollectionsData(currentUser = user) {
+    setCollectionsLoading(true)
+    setCollectionsError('')
+
+    try {
+      const publicPromise = getPublicCollections()
+      const minePromise = currentUser?.id
+        ? getMyCollections(currentUser.id)
+        : Promise.resolve([])
+
+      const [mine, pub] = await Promise.all([minePromise, publicPromise])
+      setMyCollections(mine)
+      setPublicCollections(pub)
+
+      setSelectedCollection(current => {
+        if (!current) return null
+        return (
+          mine.find(item => item.id === current.id) ||
+          pub.find(item => item.id === current.id) ||
+          null
+        )
+      })
+    } catch (error) {
+      setCollectionsError(error.message || 'Could not load collections.')
+    } finally {
+      setCollectionsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadCollectionsData(user)
+    if (!user) {
+      setMyCollections([])
+      setCollectionsTab('public')
+      setSelectedCollection(current => (current?.is_public ? current : null))
+    } else {
+      setCollectionsTab('mine')
+    }
+  }, [user?.id])
+
+  function syncCollectionInState(updated) {
+    setMyCollections(prev => {
+      const exists = prev.some(item => item.id === updated.id)
+      const next = exists
+        ? prev.map(item => (item.id === updated.id ? updated : item))
+        : [updated, ...prev]
+      return next
+    })
+
+    setPublicCollections(prev => {
+      if (!updated.is_public) {
+        return prev.filter(item => item.id !== updated.id)
+      }
+      const exists = prev.some(item => item.id === updated.id)
+      return exists
+        ? prev.map(item => (item.id === updated.id ? updated : item))
+        : [updated, ...prev]
+    })
+
+    setSelectedCollection(current =>
+      current?.id === updated.id ? updated : current
+    )
+  }
+
+  function openCreateCollectionModal(movieToAutoAdd = null) {
+    if (!user) {
+      openAuth()
+      setAuthMessage('Please sign in to create personal collections.')
+      return
+    }
+    setCollectionModalMode('create')
+    setEditingCollection(null)
+    setPendingMovieForCollection(movieToAutoAdd)
+    setCollectionModalError('')
+    setCollectionModalOpen(true)
+  }
+
+  function openEditCollectionModal(collection) {
+    setCollectionModalMode('edit')
+    setEditingCollection(collection)
+    setPendingMovieForCollection(null)
+    setCollectionModalError('')
+    setCollectionModalOpen(true)
+  }
+
+  function closeCollectionModal() {
+    setCollectionModalOpen(false)
+    setEditingCollection(null)
+    setPendingMovieForCollection(null)
+    setCollectionModalError('')
+  }
+
+  async function handleSaveCollection({ name, description, isPublic }) {
+    if (!user || collectionSaving) return
+
+    setCollectionSaving(true)
+    setCollectionModalError('')
+
+    try {
+      if (collectionModalMode === 'edit' && editingCollection) {
+        const updated = await updateCollection(editingCollection.id, {
+          name,
+          description,
+          isPublic
+        })
+        syncCollectionInState(updated)
+        showToast(`Updated "${updated.name}".`)
+      } else {
+        const ownerName = user.user_metadata?.full_name || ''
+        let created = await createCollection({
+          userId: user.id,
+          ownerName,
+          name,
+          description,
+          isPublic
+        })
+
+        if (pendingMovieForCollection) {
+          const insertedItem = await addMovieToCollection(
+            created.id,
+            pendingMovieForCollection
+          )
+          if (insertedItem) {
+            created = {
+              ...created,
+              collection_items: [insertedItem]
+            }
+          }
+          showToast(
+            `Created "${created.name}" and added "${pendingMovieForCollection.title}".`
+          )
+        } else {
+          showToast(`Created collection "${created.name}".`)
+        }
+
+        syncCollectionInState(created)
+        setCollectionsTab('mine')
+      }
+
+      closeCollectionModal()
+    } catch (error) {
+      setCollectionModalError(error.message || 'Could not save collection.')
+    } finally {
+      setCollectionSaving(false)
+    }
+  }
+
+  async function handleToggleCollectionVisibility(collection) {
+    if (!user || togglingVisibility) return
+
+    const nextVisibility = !collection.is_public
+    setTogglingVisibility(true)
+
+    const optimistic = { ...collection, is_public: nextVisibility }
+    syncCollectionInState(optimistic)
+
+    try {
+      const updated = await updateCollection(collection.id, {
+        isPublic: nextVisibility
+      })
+      syncCollectionInState(updated)
+      showToast(
+        nextVisibility
+          ? `"${updated.name}" is now public.`
+          : `"${updated.name}" is now private.`
+      )
+    } catch (error) {
+      syncCollectionInState(collection)
+      setCollectionsError(error.message || 'Could not update visibility.')
+    } finally {
+      setTogglingVisibility(false)
+    }
+  }
+
+  async function handleConfirmDeleteCollection() {
+    if (!collectionToDelete || deletingCollection) return
+
+    setDeletingCollection(true)
+    const target = collectionToDelete
+
+    try {
+      await deleteCollection(target.id)
+      setMyCollections(prev => prev.filter(item => item.id !== target.id))
+      setPublicCollections(prev => prev.filter(item => item.id !== target.id))
+      if (selectedCollection?.id === target.id) {
+        setSelectedCollection(null)
+      }
+      setCollectionToDelete(null)
+      showToast(`Deleted "${target.name}".`)
+    } catch (error) {
+      setCollectionsError(error.message || 'Could not delete collection.')
+    } finally {
+      setDeletingCollection(false)
+    }
+  }
+
+  async function handleToggleMovieInCollection(collection, movie, isIncluded) {
+    if (!user) {
+      openAuth()
+      setAuthMessage('Please sign in to manage collections.')
+      return
+    }
+
+    const mediaKey = String(movie.id)
+    setPendingToggleMap(prev => ({ ...prev, [collection.id]: true }))
+
+    try {
+      if (isIncluded) {
+        const optimistic = {
+          ...collection,
+          collection_items: (collection.collection_items || []).filter(
+            item => item.media_key !== mediaKey
+          )
+        }
+        syncCollectionInState(optimistic)
+        await removeMovieFromCollection(collection.id, mediaKey)
+        showToast(`Removed "${movie.title}" from "${collection.name}".`)
+      } else {
+        const insertedItem = await addMovieToCollection(collection.id, movie)
+        if (insertedItem) {
+          const updated = {
+            ...collection,
+            collection_items: [
+              insertedItem,
+              ...(collection.collection_items || []).filter(
+                item => item.media_key !== mediaKey
+              )
+            ]
+          }
+          syncCollectionInState(updated)
+        }
+        showToast(`Added "${movie.title}" to "${collection.name}".`)
+      }
+    } catch (error) {
+      syncCollectionInState(collection)
+      showToast(error.message || 'Could not update collection.')
+    } finally {
+      setPendingToggleMap(prev => {
+        const next = { ...prev }
+        delete next[collection.id]
+        return next
+      })
+    }
+  }
+
+  async function handleRemoveItemFromCollection(collectionId, mediaKey) {
+    const collection =
+      myCollections.find(item => item.id === collectionId) ||
+      selectedCollection
+
+    if (!collection) return
+
+    setRemovingItemKey(mediaKey)
+    const optimistic = {
+      ...collection,
+      collection_items: (collection.collection_items || []).filter(
+        item => item.media_key !== mediaKey
+      )
+    }
+    syncCollectionInState(optimistic)
+
+    try {
+      await removeMovieFromCollection(collectionId, mediaKey)
+      showToast('Removed title from collection.')
+    } catch (error) {
+      syncCollectionInState(collection)
+      setCollectionsError(error.message || 'Could not remove title.')
+    } finally {
+      setRemovingItemKey('')
+    }
+  }
+
+  async function handleImportWatchlist() {
+    if (!user || watchlist.length === 0 || importingWatchlist) return
+
+    setImportingWatchlist(true)
+    setCollectionsError('')
+
+    try {
+      const baseName = 'My Watchlist'
+      const existingNames = new Set(
+        myCollections.map(col => col.name.trim().toLowerCase())
+      )
+      let name = baseName
+      let counter = 2
+      while (existingNames.has(name.toLowerCase())) {
+        name = `${baseName} ${counter}`
+        counter += 1
+      }
+
+      const created = await importWatchlistToCollection({
+        userId: user.id,
+        ownerName: user.user_metadata?.full_name || '',
+        watchlist,
+        name,
+        isPublic: false
+      })
+      syncCollectionInState(created)
+      setSelectedCollection(created)
+      showToast(`Imported ${watchlist.length} title(s) into "${created.name}".`)
+    } catch (error) {
+      setCollectionsError(error.message || 'Could not import watchlist.')
+    } finally {
+      setImportingWatchlist(false)
+    }
+  }
 
   useEffect(() => {
     if (selectedMovie) {
@@ -535,6 +908,9 @@ const [searchLoading, setSearchLoading] = useState(false)
   }
 
   async function handleLogout() {
+    if (user?.id) {
+      await updatePresence(user.id, false)
+    }
     const { error } = await supabase.auth.signOut()
 
     if (error) {
@@ -544,6 +920,48 @@ const [searchLoading, setSearchLoading] = useState(false)
 
     setUser(null)
     setShowMyList(false)
+    setShowSocial(false)
+    setSocialBadges({ requests: 0, unreadDm: 0, unreadGroup: 0, total: 0 })
+    setSelectedCollection(null)
+  }
+
+  useEffect(() => {
+    if (!user?.id) return
+    ensureMyProfile(user).catch(() => {})
+    updatePresence(user.id, true)
+    const handleUnload = () => updatePresence(user.id, false)
+    window.addEventListener('beforeunload', handleUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload)
+      updatePresence(user.id, false)
+    }
+  }, [user?.id])
+
+  function handleCloseWeekendPopup() {
+    setShowWeekendPopup(false)
+    dismissPopupForToday()
+  }
+
+  function handleExploreWeekendPicks() {
+    setShowSocial(false)
+    setShowVoting(false)
+    setShowMyList(false)
+    setShowSeries(false)
+    setShowCollections(false)
+    setSelectedCollection(null)
+    setSearch('')
+    window.setTimeout(() => {
+      document.getElementById('weekend-picks')?.scrollIntoView({
+        behavior: 'smooth'
+      })
+    }, 60)
+  }
+
+  function handleTriggerWeekendRandomPick() {
+    handleExploreWeekendPicks()
+    window.setTimeout(() => {
+      weekendPicksRef.current?.openRandomPicker()
+    }, 100)
   }
 
   function closeMovie() {
@@ -558,20 +976,32 @@ const [searchLoading, setSearchLoading] = useState(false)
 
         <div className="nav-links">
           <button onClick={() => {
+            setShowSocial(false)
+            setShowVoting(false)
             setShowMyList(false)
             setShowSeries(false)
+            setShowCollections(false)
+            setSelectedCollection(null)
             setCategory('All')
           }}>Home</button>
 
           <button onClick={() => {
+            setShowSocial(false)
+            setShowVoting(false)
             setShowMyList(false)
             setShowSeries(false)
+            setShowCollections(false)
+            setSelectedCollection(null)
             setCategory('All')
           }}>Movies</button>
 
           <button onClick={() => {
+            setShowSocial(false)
+            setShowVoting(false)
             setShowMyList(false)
             setShowSeries(true)
+            setShowCollections(false)
+            setSelectedCollection(null)
             setCategory('All')
             document.getElementById('movies')?.scrollIntoView({
               behavior: 'smooth'
@@ -579,10 +1009,70 @@ const [searchLoading, setSearchLoading] = useState(false)
           }}>Series</button>
 
           <button onClick={() => {
+            setShowSocial(false)
+            setShowVoting(false)
             setShowSeries(false)
+            setShowCollections(false)
+            setSelectedCollection(null)
             setShowMyList(true)
           }}>
             My List ({watchlist.length})
+          </button>
+
+          <button
+            className={showCollections ? 'nav-active' : ''}
+            onClick={() => {
+              setShowSocial(false)
+              setShowVoting(false)
+              setShowSeries(false)
+              setShowMyList(false)
+              setShowCollections(true)
+              setSelectedCollection(null)
+              setSearch('')
+              document.getElementById('movies')?.scrollIntoView({
+                behavior: 'smooth'
+              })
+            }}
+          >
+            Collections{user ? ` (${myCollections.length})` : ''}
+          </button>
+          <button
+            className={showVoting ? 'nav-active' : ''}
+            onClick={() => {
+              setShowSocial(false)
+              setShowVoting(true)
+              setShowSeries(false)
+              setShowMyList(false)
+              setShowCollections(false)
+              setSelectedCollection(null)
+              setSearch('')
+              document.getElementById('movies')?.scrollIntoView({
+                behavior: 'smooth'
+              })
+            }}
+          >
+            🍿 Movie Voting
+          </button>
+          <button
+            className={showSocial ? 'nav-active' : ''}
+            onClick={() => {
+              setSocialTab('friends')
+              setShowSocial(true)
+              setShowVoting(false)
+              setShowSeries(false)
+              setShowMyList(false)
+              setShowCollections(false)
+              setSelectedCollection(null)
+              setSearch('')
+              document.getElementById('movies')?.scrollIntoView({
+                behavior: 'smooth'
+              })
+            }}
+          >
+            Friends &amp; Chat
+            {user && socialBadges.total > 0 && (
+              <span className="nav-badge">{socialBadges.total}</span>
+            )}
           </button>
         </div>
 
@@ -597,7 +1087,24 @@ const [searchLoading, setSearchLoading] = useState(false)
 
           {user ? (
             <>
-              <span>{user.user_metadata?.full_name || user.email}</span>
+              <button
+                type="button"
+                className="social-chip"
+                onClick={() => {
+                  setSocialTab('profile')
+                  setShowSocial(true)
+                  setShowVoting(false)
+                  setShowSeries(false)
+                  setShowMyList(false)
+                  setShowCollections(false)
+                  setSearch('')
+                  document.getElementById('movies')?.scrollIntoView({
+                    behavior: 'smooth'
+                  })
+                }}
+              >
+                {user.user_metadata?.full_name || user.email}
+              </button>
               <button className="signin-btn" onClick={handleLogout}>
                 Sign Out
               </button>
@@ -610,6 +1117,15 @@ const [searchLoading, setSearchLoading] = useState(false)
         </div>
       </nav>
 
+      {isWeekend && (
+        <WeekendBannerPopup
+          showPopup={showWeekendPopup}
+          onClosePopup={handleCloseWeekendPopup}
+          onExplorePicks={handleExploreWeekendPicks}
+          onPickRandom={handleTriggerWeekendRandomPick}
+        />
+      )}
+
       <section className="hero">
         <div className="hero-content">
           <h2>Discover Movies.<br />Share Your Verdict.</h2>
@@ -620,6 +1136,7 @@ const [searchLoading, setSearchLoading] = useState(false)
           <button
             className="explore-btn"
             onClick={() => {
+              setShowVoting(false)
               setShowMyList(false)
               document.getElementById('movies')?.scrollIntoView({
                 behavior: 'smooth'
@@ -631,62 +1148,124 @@ const [searchLoading, setSearchLoading] = useState(false)
         </div>
       </section>
 
+      {isWeekend &&
+        !search.trim() &&
+        !showMyList &&
+        !showSeries &&
+        !showCollections &&
+        !showVoting &&
+        !showSocial && (
+          <WeekendMoviePicks
+            ref={weekendPicksRef}
+            popularMovies={popularMovies}
+            onSelectMovie={setSelectedMovie}
+          />
+        )}
+
       <main className="movies-section" id="movies">
         <h2>
           {search.trim()
             ? `Search Results for "${search.trim()}"`
-            : showMyList
-              ? 'My Watchlist'
-              : showSeries
-                ? 'TV Series'
-                : 'Popular Movies'}
+            : showSocial
+              ? 'Friends, Messaging & Groups'
+              : showVoting
+                ? 'Movie Voting'
+                : showCollections
+                  ? 'Custom Collections'
+                  : showMyList
+                    ? 'My Watchlist'
+                    : showSeries
+                      ? 'TV Series'
+                      : 'Popular Movies'}
         </h2>
 
-        <div className="category-buttons">
-          {categories.map(item => (
-            <button
-              key={item}
-              className={category === item ? 'active' : ''}
-              onClick={() => setCategory(item)}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
-        {moviesLoading && !search.trim() && (
-          <p className="no-results">
-            Loading amazing movies from TMDB...
-          </p>
-        )}
-
-        {searchLoading && (
-          <p className="no-results">
-            Searching movies &amp; TV series...
-          </p>
-        )}
-
-        {moviesError && (
-          <p className="no-results">
-            {moviesError}
-          </p>
-        )}
-
-        <div className="movie-grid">
-          {displayedMovies.map(movie => (
-            <div
-              className="movie-card"
-              key={movie.id}
-              onClick={() => setSelectedMovie(movie)}
-            >
-              <img src={movie.image} alt={movie.title} />
-              <h3>{movie.title}</h3>
-              <p>{movie.genre} · ⭐ {movie.rating}</p>
+       {showSocial && !search.trim() ? (
+  <SocialHub
+    user={user}
+    initialTab={socialTab}
+    popularMovies={popularMovies}
+    onOpenAuth={openAuth}
+    onBadgesChange={setSocialBadges}
+  />
+) : showVoting && !search.trim() ? (
+  <Voting user={user} />
+) : showCollections && !search.trim() ? (
+          <CollectionsView
+            user={user}
+            activeTab={collectionsTab}
+            onTabChange={tab => {
+              setCollectionsTab(tab)
+              setSelectedCollection(null)
+            }}
+            myCollections={myCollections}
+            publicCollections={publicCollections}
+            selectedCollection={selectedCollection}
+            loading={collectionsLoading}
+            error={collectionsError}
+            watchlistCount={watchlist.length}
+            importingWatchlist={importingWatchlist}
+            removingKey={removingItemKey}
+            togglingVisibility={togglingVisibility}
+            onOpenAuth={openAuth}
+            onOpenCreate={() => openCreateCollectionModal(null)}
+            onImportWatchlist={handleImportWatchlist}
+            onOpenCollection={setSelectedCollection}
+            onCloseCollection={() => setSelectedCollection(null)}
+            onEditCollection={openEditCollectionModal}
+            onDeleteCollection={setCollectionToDelete}
+            onToggleVisibility={handleToggleCollectionVisibility}
+            onRemoveItem={handleRemoveItemFromCollection}
+            onSelectMovie={setSelectedMovie}
+          />
+        ) : (
+          <>
+            <div className="category-buttons">
+              {categories.map(item => (
+                <button
+                  key={item}
+                  className={category === item ? 'active' : ''}
+                  onClick={() => setCategory(item)}
+                >
+                  {item}
+                </button>
+              ))}
             </div>
-          ))}
-        </div>
+            {moviesLoading && !search.trim() && (
+              <p className="no-results">
+                Loading amazing movies from TMDB...
+              </p>
+            )}
 
-        {!moviesLoading && !searchLoading && displayedMovies.length === 0 && (
-          <p className="no-results">No movies found!</p>
+            {searchLoading && (
+              <p className="no-results">
+                Searching movies &amp; TV series...
+              </p>
+            )}
+
+            {moviesError && (
+              <p className="no-results">
+                {moviesError}
+              </p>
+            )}
+
+            <div className="movie-grid">
+              {displayedMovies.map(movie => (
+                <div
+                  className="movie-card"
+                  key={movie.id}
+                  onClick={() => setSelectedMovie(movie)}
+                >
+                  <img src={movie.image} alt={movie.title} />
+                  <h3>{movie.title}</h3>
+                  <p>{movie.genre} · ⭐ {movie.rating}</p>
+                </div>
+              ))}
+            </div>
+
+            {!moviesLoading && !searchLoading && displayedMovies.length === 0 && (
+              <p className="no-results">No movies found!</p>
+            )}
+          </>
         )}
       </main>
 
@@ -730,6 +1309,19 @@ const [searchLoading, setSearchLoading] = useState(false)
                       ? '✓ Remove from My List'
                       : '＋ Add to My List'}
                   </button>
+
+                  <AddToCollectionPopover
+                    movie={selectedMovie}
+                    user={user}
+                    collections={myCollections}
+                    pendingMap={pendingToggleMap}
+                    onToggleMovie={handleToggleMovieInCollection}
+                    onCreateNewForMovie={openCreateCollectionModal}
+                    onRequireAuth={() => {
+                      openAuth()
+                      setAuthMessage('Please sign in to save titles to a collection.')
+                    }}
+                  />
                 </div>
               </div>
             </div>
@@ -919,6 +1511,61 @@ const [searchLoading, setSearchLoading] = useState(false)
               </button>
             </p>
           </div>
+        </div>
+      )}
+
+      <CollectionModal
+        isOpen={collectionModalOpen}
+        mode={collectionModalMode}
+        initialCollection={editingCollection}
+        saving={collectionSaving}
+        errorMessage={collectionModalError}
+        onClose={closeCollectionModal}
+        onSubmit={handleSaveCollection}
+      />
+
+      {collectionToDelete && (
+        <div
+          className="modal-overlay"
+          onClick={() => !deletingCollection && setCollectionToDelete(null)}
+        >
+          <div
+            className="collection-modal confirm-modal"
+            onClick={e => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+          >
+            <h2>Delete Collection?</h2>
+            <p className="collection-modal-subtitle">
+              Are you sure you want to delete{' '}
+              <strong>"{collectionToDelete.name}"</strong>? This will remove all
+              saved movie associations in this collection and cannot be undone.
+            </p>
+            <div className="collection-modal-actions">
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => setCollectionToDelete(null)}
+                disabled={deletingCollection}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="danger-btn"
+                onClick={handleConfirmDeleteCollection}
+                disabled={deletingCollection}
+              >
+                {deletingCollection ? 'Deleting...' : 'Delete Collection'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {collectionToast && (
+        <div className="collection-toast" role="status">
+          {collectionToast}
         </div>
       )}
 
